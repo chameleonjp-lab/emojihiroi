@@ -887,9 +887,10 @@ button.common-x-share { background:#000 !important; color:#fff !important; borde
  const {source,catalogs}=JSON.parse(document.getElementById('localeData').textContent);
  const indices=new Map(source.map((s,i)=>[s,i]));
  const names={'ja':'日本語','en':'English','es':'Español','pt-BR':'Português (Brasil)','zh-Hans':'简体中文','fr':'Français','de':'Deutsch','ko':'한국어','ru':'Русский','it':'Italiano','zh-Hant':'繁體中文','id':'Bahasa Indonesia','tr':'Türkçe','vi':'Tiếng Việt','th':'ไทย'};
- function match(value){const s=String(value||'').replace(/_/g,'-').toLowerCase();const exact=Object.keys(catalogs).find(k=>k.toLowerCase()===s);if(exact)return exact;if(/^zh-hans(?:-|$)/.test(s))return'zh-Hans';if(/^zh-hant(?:-|$)/.test(s))return'zh-Hant';if(s.startsWith('zh'))return /(?:^|-)(?:tw|hk|mo)(?:-|$)/.test(s)?'zh-Hant':'zh-Hans';if(s==='pt'||s.startsWith('pt-'))return'pt-BR';const base=s.split('-')[0];return Object.hasOwn(catalogs,base)?base:null;}
+ function match(value){const s=String(value||'').replace(/_/g,'-').toLowerCase();const exact=Object.keys(catalogs).find(k=>k.toLowerCase()===s);if(exact)return exact;if(s==='zh'||s.startsWith('zh-')){const fields = s.split('-'); const extension = fields.findIndex((field, i) => i > 0 && /^[a-z0-9]$/.test(field)); const parts = extension < 0 ? fields : fields.slice(0, extension);if(parts.includes('hans'))return'zh-Hans';if(parts.includes('hant'))return'zh-Hant';return parts.some(field=>['tw','hk','mo'].includes(field))?'zh-Hant':'zh-Hans';}if(s==='pt'||s.startsWith('pt-'))return'pt-BR';const base=s.split('-')[0];return Object.hasOwn(catalogs,base)?base:null;}
  let stored;try{stored=localStorage.getItem('emojihiroi:language')}catch(_){}
- let lang=match(stored)||(navigator.languages||[navigator.language]).map(match).find(Boolean)||'en';
+ const preferences = [...(Array.isArray(navigator.languages) ? navigator.languages : []), navigator.language].filter(value => typeof value === 'string' && value.trim());
+ let lang=match(stored)||preferences.map(value=>match(value.trim())).find(Boolean)||(preferences.length?'en':'ja');
  const staticNodes=[],attrs=[],bindings=new Map();
  const dynamicIds=new Set(['best-score','countdown-number','target-emoji','target-stage','remaining-display','penalty-note','timer','result-status','result-player','actual-score','wrong-count','hint-penalty','submit-status','final-score','toast','ranking-read-status','result-ranking','commonShareStatus']);
  const walker=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT);
