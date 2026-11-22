@@ -722,12 +722,15 @@ body.wrong-flash::after {
   border-color: #d6c4ff;
 }
 
-  </style>
+  
+.home-lang-upper-left{display:flex;align-items:center;justify-content:flex-start;gap:8px;max-width:100%;flex-wrap:wrap;text-align:left;margin:0 0 8px}.home-lang-upper-left>div,.home-lang-upper-left>label:has(#languageSelect){display:flex;align-items:center;justify-content:flex-start;text-align:left;gap:8px;max-width:100%;flex-wrap:wrap;width:auto;margin:0}.home-lang-upper-left #languageSelect{width:auto;min-height:44px;max-width:100%;box-sizing:border-box}.home-lang-upper-left #languageStatus{flex-basis:100%;margin:0}.home-lang-upper-left #languageStatus:empty{display:none}
+</style>
 </head>
 <body>
   <main id="app" class="app">
     <section id="home-screen" class="screen screen-home is-active" aria-labelledby="home-title">
       <div class="card">
+        <div class="home-lang-upper-left"><div class="language-setting"><label for="languageSelect">言語</label><select id="languageSelect"></select></div></div>
         <p class="eyebrow">8×8 絵文字拾い</p>
         <h1 id="home-title" class="title">絵文字拾い</h1>
 
@@ -740,7 +743,7 @@ body.wrong-flash::after {
           8種類すべて拾うまでのタイムを競うゲームです。
         </p>
 
-        <div class="language-setting"><label for="languageSelect">言語</label><select id="languageSelect"></select></div><div class="audio-settings"><label for="soundToggle">効果音</label><button id="soundToggle" class="button button-secondary" type="button" aria-pressed="true">オン</button><label for="soundVolume">音量</label><input id="soundVolume" type="range" min="0" max="1" step="0.05" value="0.5"></div><div class="name-box">
+        <div class="audio-settings"><label for="soundToggle">効果音</label><button id="soundToggle" class="button button-secondary" type="button" aria-pressed="true">オン</button><label for="soundVolume">音量</label><input id="soundVolume" type="range" min="0" max="1" step="0.05" value="0.5"></div><div class="name-box">
           <label for="player-name">名前（任意・10文字まで）</label>
           <input id="player-name" class="name-input" type="text" inputmode="text" autocomplete="nickname" placeholder="名前を入力">
           <p class="name-help">名前を入力すると、名前と記録がランキングに公開されます。空欄でも遊べます。</p>
@@ -884,9 +887,10 @@ button.common-x-share { background:#000 !important; color:#fff !important; borde
  const {source,catalogs}=JSON.parse(document.getElementById('localeData').textContent);
  const indices=new Map(source.map((s,i)=>[s,i]));
  const names={'ja':'日本語','en':'English','es':'Español','pt-BR':'Português (Brasil)','zh-Hans':'简体中文','fr':'Français','de':'Deutsch','ko':'한국어','ru':'Русский','it':'Italiano','zh-Hant':'繁體中文','id':'Bahasa Indonesia','tr':'Türkçe','vi':'Tiếng Việt','th':'ไทย'};
- function match(value){const s=String(value||'').replace(/_/g,'-').toLowerCase();const exact=Object.keys(catalogs).find(k=>k.toLowerCase()===s);if(exact)return exact;if(/^zh-hans(?:-|$)/.test(s))return'zh-Hans';if(/^zh-hant(?:-|$)/.test(s))return'zh-Hant';if(s.startsWith('zh'))return /(?:^|-)(?:tw|hk|mo)(?:-|$)/.test(s)?'zh-Hant':'zh-Hans';if(s==='pt'||s.startsWith('pt-'))return'pt-BR';const base=s.split('-')[0];return Object.hasOwn(catalogs,base)?base:null;}
+ function match(value){const s=String(value||'').replace(/_/g,'-').toLowerCase();const exact=Object.keys(catalogs).find(k=>k.toLowerCase()===s);if(exact)return exact;if(s==='zh'||s.startsWith('zh-')){const fields = s.split('-'); const extension = fields.findIndex((field, i) => i > 0 && /^[a-z0-9]$/.test(field)); const parts = extension < 0 ? fields : fields.slice(0, extension);if(parts.includes('hans'))return'zh-Hans';if(parts.includes('hant'))return'zh-Hant';return parts.some(field=>['tw','hk','mo'].includes(field))?'zh-Hant':'zh-Hans';}if(s==='pt'||s.startsWith('pt-'))return'pt-BR';const base=s.split('-')[0];return Object.hasOwn(catalogs,base)?base:null;}
  let stored;try{stored=localStorage.getItem('emojihiroi:language')}catch(_){}
- let lang=match(stored)||(navigator.languages||[navigator.language]).map(match).find(Boolean)||'en';
+ const preferences = [...(Array.isArray(navigator.languages) ? navigator.languages : []), navigator.language].filter(value => typeof value === 'string' && value.trim());
+ let lang=match(stored)||preferences.map(value=>match(value.trim())).find(Boolean)||(preferences.length?'en':'ja');
  const staticNodes=[],attrs=[],bindings=new Map();
  const dynamicIds=new Set(['best-score','countdown-number','target-emoji','target-stage','remaining-display','penalty-note','timer','result-status','result-player','actual-score','wrong-count','hint-penalty','submit-status','final-score','toast','ranking-read-status','result-ranking','commonShareStatus']);
  const walker=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT);
