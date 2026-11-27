@@ -1580,6 +1580,8 @@ function startGame() {
     hintUseCount = 0;
     lastResult = null;
     isPlaying = true;
+      void import(/* @vite-ignore */ "https://chameleonjp-lab.github.io/chameleonjp_lab/play-start.js").then(module => module.recordPlayStart("emojihiroi")).catch(() => {});
+
     showScreen("game");
     renderTarget();
     renderPenaltyNote();
