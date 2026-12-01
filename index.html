@@ -1366,19 +1366,33 @@ function loadPlayerName() {
         return "";
     }
 }
-function saveClearScore(finalSeconds) {
-    const record = readRecord();
-    if (record.bestSeconds === null || finalSeconds < record.bestSeconds) {
-        record.bestSeconds = finalSeconds;
+function readRecordForUpdate() {
+    try {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        if (raw === null)
+            return { bestSeconds: null, hasRetire: false };
+        const record = JSON.parse(raw);
+        if (!record || typeof record.hasRetire !== "boolean" ||
+            (record.bestSeconds !== null && !Number.isFinite(record.bestSeconds)))
+            return null;
+        return record;
     }
-    saveRecord(record);
+    catch (error) {
+        // Do not replace a record that could not be read or recognized.
+        return null;
+    }
+}
+function saveClearScore(finalSeconds) {
+    if (!Number.isFinite(finalSeconds))
+        return;
+    const record = readRecordForUpdate();
+    if (record && (record.bestSeconds === null || finalSeconds < record.bestSeconds))
+        saveRecord({ ...record, bestSeconds: finalSeconds });
 }
 function saveRetireResult() {
-    const record = readRecord();
-    if (record.bestSeconds === null) {
-        record.hasRetire = true;
-        saveRecord(record);
-    }
+    const record = readRecordForUpdate();
+    if (record && record.bestSeconds === null && !record.hasRetire)
+        saveRecord({ ...record, hasRetire: true });
 }
 function updateBestScoreView() {
     const record = readRecord();
