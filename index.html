@@ -724,6 +724,10 @@ body.wrong-flash::after {
 
   
 .home-lang-upper-left{display:flex;align-items:center;justify-content:flex-start;gap:8px;max-width:100%;flex-wrap:wrap;text-align:left;margin:0 0 8px}.home-lang-upper-left>div,.home-lang-upper-left>label:has(#languageSelect){display:flex;align-items:center;justify-content:flex-start;text-align:left;gap:8px;max-width:100%;flex-wrap:wrap;width:auto;margin:0}.home-lang-upper-left #languageSelect{width:auto;min-height:44px;max-width:100%;box-sizing:border-box}.home-lang-upper-left #languageStatus{flex-basis:100%;margin:0}.home-lang-upper-left #languageStatus:empty{display:none}
+.emoji-image-actions { border-top:1px solid var(--line);padding:8px 0;text-align:left }
+.emoji-image-actions summary,.emoji-image-actions a { min-height:44px;padding:10px;color:var(--primary); }
+.emoji-image-actions a { display:inline-flex;align-items:center }
+.emoji-image-actions[hidden],.emoji-image-actions a[hidden] { display:none }
 </style>
 </head>
 <body>
@@ -836,6 +840,12 @@ body.wrong-flash::after {
           <a class="button button-link" href="https://chameleonjp-lab.github.io/chameleonjp_lab/">他のゲームで遊ぶ</a>
         </div>
         <button id="submission-retry" class="button button-secondary" type="button" hidden>送信を再試行</button>
+        <details id="emoji-image-actions" class="emoji-image-actions" hidden>
+          <summary></summary>
+          <p id="emoji-image-note" role="status"></p>
+          <a id="emoji-image-save" download="emoji-hunt-result.png" hidden></a>
+          <a id="emoji-image-intent" target="_blank" rel="noopener noreferrer"></a>
+        </details>
         <h2>ランキング</h2><p id="ranking-read-status" role="status"></p><ol id="result-ranking"></ol>
         <button id="ranking-retry" class="button button-secondary" type="button">ランキングを再取得</button>
       </div>
@@ -1311,6 +1321,7 @@ function getGameUrl() {
     return "https://chameleonjp-lab.github.io/emojihiroi/";
 }
 function showScreen(name) {
+    if(name!=="result")clearEmojiResultImage();
     Object.values(screens).forEach((screen) => {
         screen.classList.remove("is-active");
     });
@@ -1725,6 +1736,7 @@ function showResult(result) {
     }
     renderSubmissionStatus(result);
     showScreen("result");
+    prepareEmojiResultImage(result);
 }
 function isCurrentResult(result) {
     return lastResult === result && result && result.submitId === submitSequence;
@@ -1877,9 +1889,149 @@ bindTap(closeRuleButton, closeRuleModal);
 bindTap(shareGameButton, () => {
     window.openGameShareX(buildGameShareText());
 });
-bindTap(shareResultButton, () => {
-    window.openGameShareX(buildResultShareText());
-});
+// Only the already displayed result is included: no participant name, receipt, or ranking.
+const imageActions=document.getElementById('emoji-image-actions');
+const imageSave=document.getElementById('emoji-image-save');
+const imageIntent=document.getElementById('emoji-image-intent');
+const imageNote=document.getElementById('emoji-image-note');
+let imageVersion=0, imageCurrent=null, imageBusy=false, imageFailed=false;
+    const imageLabels={
+      ja:['結果画像を保存','Xの投稿画面を開く','画像を保存して投稿画面で添付してください。','結果画像を準備中です。','画像を作れませんでした。本文とURLは共有できます。','画像の保存と投稿'],
+      en:['Save result image','Open X composer','Save the image, then attach it to your post.','Preparing the result image.','Could not create the image. Text and link can still be shared.','Save image and post'],
+      de:['Ergebnisbild speichern','X-Beitrag öffnen','Bild speichern und dort anhängen.','Ergebnisbild wird erstellt.','Bild nicht verfügbar. Text und Link bleiben teilbar.','Bild speichern und posten'],
+      es:['Guardar imagen','Abrir publicación en X','Guarda la imagen y adjúntala al publicar.','Preparando la imagen.','No se pudo crear la imagen. Puedes compartir el texto y el enlace.','Guardar y publicar'],
+      fr:['Enregistrer l’image','Ouvrir la publication sur X','Enregistrez l’image puis joignez-la à la publication.','Préparation de l’image.','Image indisponible. Le texte et le lien restent partageables.','Enregistrer et publier'],
+      id:['Simpan gambar','Buka kiriman X','Simpan gambar lalu lampirkan ke kiriman.','Menyiapkan gambar.','Gambar gagal dibuat. Teks dan tautan tetap bisa dibagikan.','Simpan dan kirim'],
+      it:['Salva immagine','Apri la pubblicazione su X','Salva l’immagine e allegala al post.','Preparazione dell’immagine.','Immagine non disponibile. Puoi condividere testo e link.','Salva e pubblica'],
+      ko:['결과 이미지 저장','X 게시 화면 열기','이미지를 저장한 뒤 게시물에 첨부하세요.','결과 이미지 준비 중입니다.','이미지를 만들지 못했습니다. 텍스트와 링크는 공유할 수 있습니다.','이미지 저장 및 게시'],
+      'pt-BR':['Salvar imagem','Abrir publicação no X','Salve a imagem e anexe-a à publicação.','Preparando a imagem.','Não foi possível criar a imagem. Ainda é possível compartilhar texto e link.','Salvar e publicar'],
+      ru:['Сохранить изображение','Открыть редактор X','Сохраните изображение и прикрепите к записи.','Изображение готовится.','Изображение недоступно. Текст и ссылка доступны для публикации.','Сохранить и опубликовать'],
+      th:['บันทึกภาพผลลัพธ์','เปิดหน้าโพสต์ X','บันทึกภาพแล้วแนบในโพสต์','กำลังเตรียมภาพ','ไม่สามารถสร้างภาพได้ แต่ยังแชร์ข้อความและลิงก์ได้','บันทึกและโพสต์'],
+      tr:['Sonuç görselini kaydet','X gönderi ekranını aç','Görseli kaydedip gönderiye ekle.','Sonuç görseli hazırlanıyor.','Görsel hazırlanamadı. Metin ve bağlantı paylaşılabilir.','Kaydet ve gönder'],
+      vi:['Lưu ảnh kết quả','Mở trình soạn X','Lưu ảnh rồi đính kèm vào bài đăng.','Đang chuẩn bị ảnh.','Không tạo được ảnh. Vẫn có thể chia sẻ văn bản và liên kết.','Lưu và đăng'],
+      'zh-Hans':['保存结果图片','打开 X 发帖页面','请保存图片，然后在帖子中添加附件。','正在准备结果图片。','无法生成图片，仍可分享文字和链接。','保存图片并发帖'],
+      'zh-Hant':['儲存結果圖片','開啟 X 發文頁面','請儲存圖片，再將它附加到貼文。','正在準備結果圖片。','無法產生圖片，仍可分享文字和連結。','儲存圖片並發文']
+    };
+
+const imageWords=()=>imageLabels[document.documentElement.lang]??imageLabels.en;
+function clearEmojiResultImage(){
+    imageVersion++;
+    if(imageCurrent) URL.revokeObjectURL(imageCurrent.href);
+    imageCurrent=null; imageBusy=false; imageFailed=false;
+    imageActions.hidden=true;imageActions.open=false; imageSave.hidden=true;
+    imageSave.removeAttribute('href');imageIntent.removeAttribute('href');
+}
+function paintEmojiResult(fields){
+    const canvas=document.createElement('canvas'),ctx=canvas.getContext('2d');
+    if(!ctx) throw Error('Canvas unavailable');
+    const width=920,lines=[],cards=[];
+    let y=142;
+    const ink='#281838',muted='#624779';
+    const font=(size,weight)=>weight+' '+size+'px system-ui, -apple-system, "Noto Sans CJK JP", sans-serif';
+    const split=kind=>typeof Intl.Segmenter==='function'?new Intl.Segmenter(fields.language,{granularity:kind}):null;
+    const grapheme=split('grapheme'), word=split('word');
+    const parts=(str,segmenter)=>segmenter?[...segmenter.segment(str)].map(v=>v.segment):Array.from(str);
+    const add=(str,size,weight,color,x,limit,align='left',leading=1.37)=>{
+       ctx.font=font(size,weight);
+       const chunks=(word?parts(str,word):str.split(/(\s+)/u)).flatMap(part=>ctx.measureText(part).width>limit?parts(part,grapheme):[part]);
+       const queue=text=>{if(text.trimEnd()){lines.push({text:text.trimEnd(),size,weight,color,x,y,align});y+=Math.ceil(size*leading);}};
+       let line='';
+       for(const chunk of chunks){
+         if(!line&&!chunk.trim())continue;
+         if(line&&ctx.measureText(line+chunk).width>limit){queue(line);line=chunk.trimStart();}
+         else line+=chunk;
+       }
+       queue(line);
+    };
+    add(fields.title,59,850,ink,460,700,'center');
+    y+=20;
+    const outcomeTop=y-20;
+    add(fields.state,42,850,ink,460,680,'center');
+    cards.push({top:outcomeTop,bottom:y+14,fill:'#f7f1ff',stroke:'#ddc9f1'});
+    y+=43;
+    for(const {label,value} of fields.lines){
+       const rowTop=y-19, inner=y;
+       add(label,29,650,muted,116,311);
+       const leftEnd=y;
+       y=inner;
+       add(value,31,820,ink,805,350,'right');
+       y=Math.max(leftEnd,y);
+       cards.push({top:rowTop,bottom:y+14,fill:'#fbf7fe',stroke:'#e4d6f0'});
+       y+=42;
+    }
+    const finalTop=y-18;
+    add(fields.final.label,30,750,muted,460,680,'center');
+    add(fields.final.value,70,900,'#4a1b86',460,680,'center');
+    cards.push({top:finalTop,bottom:y+14,fill:'#eee3fc',stroke:'#cdb2eb'});
+    canvas.width=width;canvas.height=y+74;
+    const box=(x,y,w,h,r,fill,stroke)=>{
+      ctx.beginPath();ctx.roundRect(x,y,w,h,r);ctx.fillStyle=fill;ctx.fill();
+      if(stroke){ctx.strokeStyle=stroke;ctx.lineWidth=2;ctx.stroke();}
+    };
+    ctx.fillStyle='#f2eaff';ctx.fillRect(0,0,width,canvas.height);
+    box(34,32,852,canvas.height-64,34,'#fff','#ddc9f1');
+    for(const {top,bottom,fill,stroke} of cards)box(92,top,736,bottom-top,22,fill,stroke);
+    for(const [i,emoji] of ['🙂','😎','😺','🤔'].entries()){
+      const x=360+i*52;
+      box(x,76,44,44,11,'#f1e7ff');
+      ctx.font='25px "Apple Color Emoji","Noto Color Emoji",sans-serif';
+      ctx.textBaseline='top';ctx.textAlign='center';ctx.fillStyle=ink;ctx.fillText(emoji,x+22,83);
+    }
+    ctx.textBaseline='top';
+    for(const b of lines){
+      ctx.textAlign=b.align;ctx.font=font(b.size,b.weight);ctx.fillStyle=b.color;
+      ctx.fillText(b.text,b.x,b.y);
+    }
+    return canvas;
+}
+function prepareEmojiResultImage(result){
+    clearEmojiResultImage();
+    const pair=el=>({label:el.parentElement.querySelector('span').textContent.trim(),value:el.textContent.trim()});
+    const fields={language:document.documentElement.lang,title:t(GAME_TITLE),state:resultStatusEl.textContent.trim(),retired:result.isRetired,
+        final:pair(finalScoreEl),lines:[actualScoreEl,wrongCountEl,hintPenaltyEl].map(pair)};
+    const version=imageVersion, words=imageWords(), url=getGameUrl(), full=buildResultShareText();
+    const text=full.endsWith('\n'+url)?full.slice(0,-url.length-1):full;
+    imageActions.querySelector('summary').textContent=words[5];imageSave.textContent=words[0];imageIntent.textContent=words[1];
+    imageIntent.href='https://x.com/intent/post?'+new URLSearchParams({text:full});
+    imageNote.textContent=words[3];imageActions.hidden=false;
+    const failed=()=>{if(version===imageVersion){imageFailed=true;imageNote.textContent=words[4];}};
+    const generate=()=>{
+      if(version!==imageVersion)return;
+      try{paintEmojiResult(fields).toBlob(blob=>{
+         if(version!==imageVersion)return;
+         if(!blob){failed();return;}
+         try {
+           const file=typeof File==='function'?new File([blob],'emoji-hunt-result.png',{type:'image/png'}):null;
+           const href=URL.createObjectURL(blob);
+           imageCurrent={version,file,href,text,full,url}; imageSave.href=href;imageSave.hidden=false;imageNote.textContent=words[2];
+         } catch{failed();}
+      },'image/png');}catch{failed();}
+    };
+    if(document.fonts?.status==='loading')document.fonts.ready.then(generate,generate);
+    else generate();
+}
+function shareEmojiResultImage(){
+    if(imageBusy||!screens.result.classList.contains('is-active'))return;
+    const current=imageCurrent;
+    if(!current){
+        imageActions.open=true;
+        if(imageFailed)window.openGameShareX(buildResultShareText());
+        return;
+    }
+    const payload={files:[current.file],text:current.text,url:current.url};
+    let supported=false;
+    try{supported=!!current.file&&typeof navigator.share==='function'&&navigator.canShare?.({files:payload.files})===true&&navigator.canShare(payload)===true;}catch{}
+    if(!supported){imageActions.open=true;imageSave.click();window.openGameShareX(current.full);return;}
+    imageBusy=true;
+    const finish=error=>{
+      if(current.version!==imageVersion)return;
+      imageBusy=false;
+      if(error&&error.name!=='AbortError')imageActions.open=true;
+    };
+    try{Promise.resolve(navigator.share(payload)).then(()=>finish(),finish);}catch(error){finish(error);}
+}
+
+bindTap(shareResultButton, shareEmojiResultImage);
 ruleModal.addEventListener("click", (event) => {
     if (event.target === ruleModal) {
         closeRuleModal();
