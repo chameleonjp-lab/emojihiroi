@@ -26,7 +26,7 @@ async function main(){
    window.calls=[];window.confirmed=[];window.loads=0;window.events={timers:0};
    window.handoff=createFixture({
     get localStorage(){if(window.denied)throw new DOMException('fixture denies storage','SecurityError');return window.localStorage;},
-    get indexedDB(){if(window.blockFactory)throw new DOMException('fixture denies IndexedDB','SecurityError');return window.indexedDB;},crypto,navigator:{locks:window.navigator.locks,get onLine(){return !window.offline;}},document,
+    get indexedDB(){if(window.blockFactory)throw new DOMException('fixture denies IndexedDB','SecurityError');return window.noFactory?undefined:window.indexedDB;},crypto,navigator:{locks:window.navigator.locks,get onLine(){return !window.offline;}},document,
     addEventListener:window.addEventListener.bind(window),dispatchEvent:window.dispatchEvent.bind(window),
     clearTimeout(){},setTimeout(fn,delay){window.events.timers++;window.retry=fn;window.retryDelay=delay;return 1;},
    },{enabled:true,now:()=>window.clock,
@@ -71,6 +71,7 @@ async function main(){
    window.flaky=p.has('flaky');
    window.pauseImport=p.has('pauseImport');
    window.blockFactory=p.has('blockFactory');
+   window.noFactory=p.has('noFactory');
    window.blockProbe=p.has('blockProbe');
    window.blockCursor=p.has('blockCursor');
    if(window.blockCursor){
@@ -97,6 +98,12 @@ async function main(){
   assert.deepEqual(await empty.evaluate(()=>({calls,loads})),{calls:[],loads:0});
   await empty.close();
 
+  const noFactory=await open('noFactory');
+  await noFactory.evaluate(async id=>{handoff.record(id);await handoff.flush();},id);
+  assert.deepEqual(await noFactory.evaluate(()=>({confirmed,timers:events.timers})),{
+    confirmed:[{slug:'emojihiroi',options:{id,mode:'default',startedAt:begin}}],timers:0
+  },'an unsupported storage API must not hold the working LocalStorage path');
+  await noFactory.close();
   const first=await open('denied&offline');
   await first.evaluate(async id=>{handoff.record(id);await handoff.flush();},id);
   assert.deepEqual(await first.evaluate(()=>({calls,loads})),{calls:[],loads:0});
