@@ -112,3 +112,71 @@ test('a live ACK with failed tombstone persistence does not claim a durable save
   assert.equal(a.scoreQueue.list().length,0);
   assert.equal(JSON.parse(storage.getItem('result')).submissionState,'pending');
 });
+
+const nextId='20000000-0000-4000-8000-000000000002';
+test('same result accepted after reload: delayed failure settles only its own UUID',async()=>{
+  const store=memory(),states=[],calls=[];
+  let fail;
+  const a=resultTab(store,(_,p)=>new Promise((_,reject)=>{calls.push(p);fail=reject}),r=>states.push(r.submissionState));
+  const first=a.finish(named());
+  assert.equal(states.at(-1),'sending');
+  const b=resultTab(store,async(_,p)=>{calls.push(p);return ack});
+  assert.equal(b.restoreResultSnapshot(),true);
+  await b.scoreQueue.drain();
+  assert.equal(b.get().submissionState,'submitted');
+  b.begin();
+  const next=named();next.play.id=nextId;
+  await b.finish(next);
+  const latest=store.getItem('result');
+  fail(Error('response lost'));await first;
+  await a.scoreQueue.drain();
+  assert.equal(states.at(-1),'submitted');
+  assert.equal(a.get().play.id,id);assert.equal(b.get().play.id,nextId);
+  assert.equal(store.getItem('result'),latest);
+  const reopened=resultTab(store);
+  assert.equal(reopened.restoreResultSnapshot(),true);
+  assert.equal(reopened.get().play.id,nextId);
+  assert.equal(reopened.get().submissionState,'submitted');
+  assert.deepEqual(calls.map(p=>p.p_submission_id),[id,id,nextId]);
+  assert.deepEqual({...calls[0]},{...calls[1]});
+});
+
+for(const order of ['fresh','prefetched','read blocked then recovered','legacy status'])
+test('a conflicting score is held independently: '+order,async()=>{
+  const store=memory(),seed=resultTab(store),saved=named(),calls=[];
+  if(order==='legacy status')saved.submissionState='submitted';
+  store.setItem('result',JSON.stringify(saved));
+  seed.scoreQueue.enqueue(saved.play,999);
+  seed.scoreQueue.enqueue({...saved.play,id:nextId},1000);
+  const key=seed.scoreQueue.prefix+id,raw=store.getItem(key),snapshot=store.getItem('result');
+  const b=resultTab(store,async(_,p)=>{calls.push(p.p_submission_id);return ack});
+  if(order==='prefetched')b.scoreQueue.list();
+  const read=store.getItem;
+  if(order==='read blocked then recovered')store.getItem=k=>{if(k===key)throw Error('denied');return read(k)};
+  assert.equal(b.restoreResultSnapshot(),true);
+  store.getItem=read;
+  await b.scoreQueue.drain();await b.scoreQueue.drain();
+  assert.deepEqual(calls,[nextId]);
+  assert.equal(store.getItem(key),raw);assert.equal(store.getItem('result'),snapshot);
+  assert.equal(b.get().storageFailed,true);assert.notEqual(b.get().submissionState,'submitted');
+  assert.equal(JSON.parse(store.getItem(seed.scoreQueue.prefix+nextId)).state,'submitted');
+});
+
+test('same name and score on the next play cannot settle an unacknowledged earlier UUID',async()=>{
+  const store=memory();
+  let fail;
+  const a=resultTab(store,()=>new Promise((_,reject)=>{fail=reject}));
+  const first=a.finish(named());
+  const b=resultTab(store,async(_,p)=>{
+    if(p.p_submission_id===id)throw Error('still offline');
+    return ack;
+  });
+  b.begin();const next=named();next.play.id=nextId;
+  await b.finish(next);
+  fail(Error('earlier response lost'));await first;
+  assert.equal(a.get().submissionState,'failed');assert.equal(b.get().submissionState,'submitted');
+  assert.equal(JSON.parse(store.getItem(a.scoreQueue.prefix+id)).state,'pending');
+  assert.equal(JSON.parse(store.getItem(b.scoreQueue.prefix+nextId)).state,'submitted');
+  const fresh=resultTab(store);assert.equal(fresh.restoreResultSnapshot(),true);
+  assert.equal(fresh.get().play.id,nextId);assert.equal(fresh.get().submissionState,'submitted');
+});
