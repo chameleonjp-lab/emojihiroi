@@ -1085,12 +1085,14 @@ button.common-x-share { background:#000 !important; color:#fff !important; borde
     const memory = new Map(), conflicts = new Set();
     let operation = null;
     const same = (a,b) => ['p_submission_id','p_display_name','p_game_slug','p_score','p_client_version'].every(k=>a?.[k]===b?.[k]);
-    function valid(item) {
+    function validPayload(item) {
       const p = item?.payload;
       return UUID.test(item?.id || '') && p?.p_submission_id === item.id && p.p_game_slug === gameSlug &&
         typeof p.p_display_name === 'string' && p.p_display_name.trim() !== '' &&
-        typeof p.p_client_version === 'string' && Number.isSafeInteger(p.p_score) && p.p_score >= 0 &&
-        ['pending','sending','rejected','submitted'].includes(item.state);
+        typeof p.p_client_version === 'string' && Number.isSafeInteger(p.p_score) && p.p_score >= 0;
+    }
+    function valid(item) {
+      return validPayload(item) && ['pending','sending','rejected','submitted'].includes(item.state);
     }
     function reconcile(id, raw) {
       if(raw===null)return;
@@ -1165,11 +1167,12 @@ button.common-x-share { background:#000 !important; color:#fff !important; borde
             list();
             if(conflicts.has(item.id)){notify({...item,state:'conflict'});continue;}
             item.state='submitted';
-            save(item); // Keep a tombstone. Never recreate a completed receipt on a repeated result callback.
-            notify(item, receipt);
+            const persisted=save(item); // Keep a tombstone even in memory if storage fails.
+            notify({...item,persisted}, receipt);
           } catch (error) {
             list();
-            if(conflicts.has(item.id)||memory.get(item.id)?.state==='submitted')continue;
+            if(conflicts.has(item.id)){notify({...item,state:'conflict'});continue;}
+            if(memory.get(item.id)?.state==='submitted')continue;
             item.state = ['PT409','PT422','22023','22001','22003'].includes(error?.code) ? 'rejected' : 'pending';
             const persisted=save(item);notify({...item,persisted});
           }
@@ -1177,7 +1180,22 @@ button.common-x-share { background:#000 !important; color:#fff !important; borde
       })().finally(() => { operation=null; });
       return operation;
     }
-    return {capture,enqueue,list,drain,prefix};
+    function matches(item,play,score) {
+      return validPayload(item) && item.id===play?.id && same(item.payload,{
+        p_submission_id:play.id,p_display_name:play.name,p_game_slug:gameSlug,
+        p_score:score,p_client_version:play.clientVersion
+      });
+    }
+    // Submitted receipts stay in storage but are deliberately omitted from list().
+    function savedStatus(play,score) {
+      if (typeof play?.id!=='string' || !UUID.test(play.id) || conflicts.has(play.id)) return null;
+      try {
+        const item=JSON.parse(storage.getItem(prefix+play.id));
+        if (!valid(item) || !matches(item,play,score)) return null;
+        return item.state==='sending' ? 'pending' : item.state;
+      } catch { return null; }
+    }
+    return {capture,enqueue,list,drain,prefix,matches,savedStatus};
   }
   const api={createScoreQueue};
   if (typeof module === 'object' && module.exports) module.exports=api;
@@ -2285,7 +2303,6 @@ async function submitScoreToSupabase(result) { if (!isCurrentResult(result) || r
 catch (_) {
     if (isCurrentResult(result)) {
         result.submissionState = 'failed';
-        saveResultSnapshot();
         renderSubmissionStatus(result);
     }
 } }
@@ -2300,15 +2317,39 @@ catch (_) {
 } if (!saved || typeof saved.playerName !== 'string' || typeof saved.isRetired !== 'boolean' || !Number.isInteger(saved.submitId) || !Number.isSafeInteger(saved.scoreForRanking) || saved.scoreForRanking < 0 || !['actualSeconds', 'finalSeconds', 'wrongCount', 'wrongPenaltySeconds', 'hintUseCount', 'hintPenaltySeconds'].every(k => Number.isFinite(saved[k]) && saved[k] >= 0))
     return false;
     if (![saved.wrongCount, saved.hintUseCount].every(Number.isSafeInteger) || saved.wrongPenaltySeconds !== saved.wrongCount * WRONG_PENALTY_SECONDS || saved.hintPenaltySeconds !== saved.hintUseCount * HINT_PENALTY_SECONDS || saved.finalSeconds !== saved.actualSeconds + saved.wrongPenaltySeconds + saved.hintPenaltySeconds || saved.scoreForRanking !== Math.round(saved.finalSeconds * SCORE_SCALE)) return false;
+    if (saved.play && !saved.isRetired && saved.playerName.trim()) {
+        const status = saved.play.name === saved.playerName.trim()
+            ? scoreQueue.savedStatus(saved.play, saved.scoreForRanking) : null;
+        if (status) {
+            saved.submissionState = status;
+            saved.storageFailed = false;
+        } else if (!['submitted','rejected'].includes(saved.submissionState)) {
+            saved.submissionState = 'failed';
+            saved.storageFailed = true;
+        }
+    }
     lastResult = saved; submitSequence = saved.submitId; showResult(saved); void loadResultRanking(saved); return true; }
 let queueStorage = null;
 try {
     queueStorage = localStorage;
 }
 catch (_) { }
-scoreQueue = CommonScoreQueue.createScoreQueue({ gameSlug: GAME_SLUG, storage: queueStorage, send: p => callRpc('submit_score_once_shared_v1', p), onChange(item, receipt) { document.getElementById('pending-retry-home').hidden = scoreQueue.list().length === 0; if (!lastResult || lastResult.play?.id !== item.id)
-        return; if (typeof item.persisted === 'boolean') lastResult.storageFailed = !item.persisted; lastResult.submissionState = item.state === 'pending' && lastResult.submissionState === 'sending' ? 'failed' : item.state; saveResultSnapshot(); renderSubmissionStatus(lastResult); if (receipt)
-        void loadResultRanking(lastResult); } });
+scoreQueue = CommonScoreQueue.createScoreQueue({ gameSlug: GAME_SLUG, storage: queueStorage, send: p => callRpc('submit_score_once_shared_v1', p), onChange(item, receipt) { document.getElementById('pending-retry-home').hidden = scoreQueue.list().length === 0;
+    // Only finishGame owns the shared last-result pointer. A later callback
+    // updates this tab and the per-UUID queue, never another tab's snapshot.
+    if (!lastResult || lastResult.isRetired || !lastResult.play ||
+        lastResult.playerName.trim() !== lastResult.play.name ||
+        !scoreQueue.matches(item, lastResult.play, lastResult.scoreForRanking)) return;
+    if (item.state === 'conflict') {
+        lastResult.submissionState = 'conflict';
+        renderSubmissionStatus(lastResult);
+        return;
+    }
+    if (typeof item.persisted === 'boolean') lastResult.storageFailed = !item.persisted;
+    lastResult.submissionState = item.state === 'pending' && lastResult.submissionState === 'sending' ? 'failed' : item.state;
+    renderSubmissionStatus(lastResult);
+    if (receipt) void loadResultRanking(lastResult);
+} });
 function buildGameShareText() {
     return [
         t(GAME_TITLE),

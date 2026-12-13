@@ -7,12 +7,14 @@
     const memory = new Map(), conflicts = new Set();
     let operation = null;
     const same = (a,b) => ['p_submission_id','p_display_name','p_game_slug','p_score','p_client_version'].every(k=>a?.[k]===b?.[k]);
-    function valid(item) {
+    function validPayload(item) {
       const p = item?.payload;
       return UUID.test(item?.id || '') && p?.p_submission_id === item.id && p.p_game_slug === gameSlug &&
         typeof p.p_display_name === 'string' && p.p_display_name.trim() !== '' &&
-        typeof p.p_client_version === 'string' && Number.isSafeInteger(p.p_score) && p.p_score >= 0 &&
-        ['pending','sending','rejected','submitted'].includes(item.state);
+        typeof p.p_client_version === 'string' && Number.isSafeInteger(p.p_score) && p.p_score >= 0;
+    }
+    function valid(item) {
+      return validPayload(item) && ['pending','sending','rejected','submitted'].includes(item.state);
     }
     function reconcile(id, raw) {
       if(raw===null)return;
@@ -87,11 +89,12 @@
             list();
             if(conflicts.has(item.id)){notify({...item,state:'conflict'});continue;}
             item.state='submitted';
-            save(item); // Keep a tombstone. Never recreate a completed receipt on a repeated result callback.
-            notify(item, receipt);
+            const persisted=save(item); // Keep a tombstone even in memory if storage fails.
+            notify({...item,persisted}, receipt);
           } catch (error) {
             list();
-            if(conflicts.has(item.id)||memory.get(item.id)?.state==='submitted')continue;
+            if(conflicts.has(item.id)){notify({...item,state:'conflict'});continue;}
+            if(memory.get(item.id)?.state==='submitted')continue;
             item.state = ['PT409','PT422','22023','22001','22003'].includes(error?.code) ? 'rejected' : 'pending';
             const persisted=save(item);notify({...item,persisted});
           }
@@ -99,7 +102,22 @@
       })().finally(() => { operation=null; });
       return operation;
     }
-    return {capture,enqueue,list,drain,prefix};
+    function matches(item,play,score) {
+      return validPayload(item) && item.id===play?.id && same(item.payload,{
+        p_submission_id:play.id,p_display_name:play.name,p_game_slug:gameSlug,
+        p_score:score,p_client_version:play.clientVersion
+      });
+    }
+    // Submitted receipts stay in storage but are deliberately omitted from list().
+    function savedStatus(play,score) {
+      if (typeof play?.id!=='string' || !UUID.test(play.id) || conflicts.has(play.id)) return null;
+      try {
+        const item=JSON.parse(storage.getItem(prefix+play.id));
+        if (!valid(item) || !matches(item,play,score)) return null;
+        return item.state==='sending' ? 'pending' : item.state;
+      } catch { return null; }
+    }
+    return {capture,enqueue,list,drain,prefix,matches,savedStatus};
   }
   const api={createScoreQueue};
   if (typeof module === 'object' && module.exports) module.exports=api;

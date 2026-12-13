@@ -8,3 +8,107 @@ test('newer ranking request wins and server rank/participant rows remain intact'
 test('failed durable save remains visible instead of promising a reload-safe record',()=>{const code=html.slice(html.indexOf('function renderSubmissionStatus('),html.indexOf('async function submitScoreToSupabase('));let text='';const c=vm.createContext({t:k=>k,setSubmitStatus:t=>text=t,scoreQueue:{list:()=>[]},document:{getElementById:()=>({})}});vm.runInContext(code+';renderSubmissionStatus({submissionState:"pending",storageFailed:true,play:{id:"x"}})',c);assert.match(text,/再読み込み/);});
 test('repeated start during play does not replace the receipt or board',()=>{const x=setup('A');x.api.startCountdown();x.api.play();const before=x.api.get().activePlay;x.c.playerNameInput.value='B';x.api.startCountdown();assert.equal(x.api.get().activePlay,before)});
 test('inconsistent restored scores are held without deleting the original record',()=>{const code=html.slice(html.indexOf('function restoreResultSnapshot()'),html.indexOf('let queueStorage ='));const valid={playerName:'A',isRetired:false,submitId:1,actualSeconds:10,finalSeconds:10,wrongCount:0,wrongPenaltySeconds:0,hintUseCount:0,hintPenaltySeconds:0,scoreForRanking:1000,submissionState:'pending'};for(const patch of [{scoreForRanking:1},{wrongCount:.5},{hintPenaltySeconds:45},{finalSeconds:11},{scoreForRanking:Infinity}]){const raw=JSON.stringify({...valid,...patch});let shown=0;const c=vm.createContext({localStorage:{getItem:()=>raw},RESULT_KEY:'result',SCORE_SCALE:100,WRONG_PENALTY_SECONDS:5,HINT_PENALTY_SECONDS:45,showResult(){shown++},loadResultRanking(){}});vm.runInContext('let lastResult=null,submitSequence=0;'+code+';globalThis.restore=restoreResultSnapshot',c);assert.equal(c.restore(),false);assert.equal(shown,0);}});
+
+// Two independent tabs share the latest result and durable per-ID queue, not UI state.
+const queueScript=html.split('<script id="score-queue">')[1].split('</script>')[0];
+const section=(a,b)=>html.slice(html.indexOf(a),html.indexOf(b,html.indexOf(a)));
+function resultTab(store,send,render=()=>{}) {
+  const c=vm.createContext({localStorage:store,GAME_SLUG:'emojihiroi',RESULT_KEY:'result',
+    SCORE_SCALE:100,WRONG_PENALTY_SECONDS:5,HINT_PENALTY_SECONDS:45,callRpc:send,
+    document:{getElementById:()=>({})},showResult(){},renderSubmissionStatus:render,loadResultRanking(){}});
+  vm.runInContext([
+    queueScript,'let lastResult=null,submitSequence=0,scoreQueue;',
+    section('function isCurrentResult(', 'async function callRpc('),
+    section('function saveResultSnapshot(', 'function renderSubmissionStatus('),
+    section('async function submitScoreToSupabase(', 'function parseLeaderboard('),
+    section('function restoreResultSnapshot()', 'function buildGameShareText()'),
+    'globalThis.api={scoreQueue,restoreResultSnapshot,get:()=>lastResult,begin(){lastResult=null;localStorage.removeItem(RESULT_KEY)},finish(result){lastResult=result;submitSequence=result.submitId;saveResultSnapshot();return submitScoreToSupabase(result)}}'
+  ].join('\n'),c);
+  return c.api;
+}
+const id='10000000-0000-4000-8000-000000000001';
+function named(){return {submitId:1,isRetired:false,playerName:'A',actualSeconds:10,finalSeconds:10,
+  wrongCount:0,wrongPenaltySeconds:0,hintUseCount:0,hintPenaltySeconds:0,scoreForRanking:1000,
+  play:{id,name:'A',clientVersion:'test'},submissionState:'pending'};}
+function memory(){
+  const rows=new Map();
+  return {get length(){return rows.size},key:i=>[...rows.keys()][i],setItem:(k,v)=>rows.set(k,v),
+    getItem:k=>rows.get(k)??null,removeItem:k=>rows.delete(k)};
+}
+const ack=[{accepted:true,result_normalized_name:'A',result_display_name:'A',result_first_score:1000,
+  result_best_score:1000,result_play_count:1,was_duplicate:false,is_first_play:true,is_new_best:true}];
+test('delayed acceptance and failure never write another tab’s result or recreate a cleared result',async()=>{
+  for(const outcome of ['submitted','failed'])for(const phase of ['restart','guest','corrupt']){
+    const storage=memory();
+    let release;
+    const a=resultTab(storage,()=>new Promise(r=>{release=r})),b=resultTab(storage);
+    const sent=a.finish(named());
+    b.begin();
+    if(phase==='guest')await b.finish({...named(),playerName:'',play:null,submissionState:'guest'});
+    if(phase==='corrupt')storage.setItem('result','{');
+    const latest=storage.getItem('result');
+    release(outcome==='submitted'?ack:[]);
+    await sent;
+    assert.equal(a.get().submissionState,outcome);
+    assert.equal(storage.getItem('result'),latest);
+    const fresh=resultTab(storage);
+    assert.equal(fresh.restoreResultSnapshot(),phase==='guest');
+    if(phase==='guest')assert.equal(fresh.get().submissionState,'guest');
+    assert.equal(JSON.parse(storage.getItem(a.scoreQueue.prefix+id)).state,outcome==='submitted'?'submitted':'pending');
+  }
+});
+test('restore binds the matching UUID, name, version, game and score, not a stale warning or damaged receipt',async()=>{
+  const storage=memory(),a=resultTab(storage,async()=>ack);
+  await a.finish(named());
+  const key=a.scoreQueue.prefix+id,raw=storage.getItem(key),receipt=JSON.parse(raw);
+  const saved=JSON.stringify({...named(),storageFailed:true});
+  storage.setItem('result',saved);
+  for(const [record,state,warning] of [[raw,'submitted',false],
+    [JSON.stringify({...receipt,state:'sending'}),'pending',false],
+    [JSON.stringify({...receipt,state:'rejected'}),'rejected',false],
+    ['{','failed',true],[null,'failed',true],
+    [JSON.stringify({...receipt,state:'conflict'}),'failed',true],
+    ...Object.keys(receipt.payload).map(k=>[JSON.stringify({...receipt,payload:{...receipt.payload,[k]:k==='p_score'?1234:'other'}}),'failed',true])]){
+    if(record===null)storage.removeItem(key);else storage.setItem(key,record);
+    const fresh=resultTab(storage);
+    assert.equal(fresh.restoreResultSnapshot(),true);
+    assert.equal(fresh.get().submissionState,state);assert.equal(fresh.get().storageFailed,warning);
+    assert.equal(storage.getItem('result'),saved);assert.equal(storage.getItem(key),record);
+  }
+  storage.setItem(key,raw);
+  const denied=resultTab({...storage,getItem:k=>{if(k===key)throw Error('read denied');return storage.getItem(k)}});
+  assert.equal(denied.restoreResultSnapshot(),true);assert.equal(denied.get().storageFailed,true);
+  assert.notEqual(denied.get().submissionState,'submitted');
+});
+test('in-flight disk conflict replaces sending only for the matching original payload',async()=>{
+  for(const reply of [ack,[]])for(const same of [true,false]){
+    const storage=memory(),seen=[];
+    let release;
+    const a=resultTab(storage,()=>new Promise(r=>{release=r}),result=>seen.push(result.submissionState));
+    const sent=a.finish(named()),key=a.scoreQueue.prefix+id;
+    assert.equal(seen.at(-1),'sending');
+    const disk=JSON.parse(storage.getItem(key));
+    disk.payload.p_score++;
+    const corrupt=JSON.stringify(disk);
+    storage.setItem(key,corrupt);
+    storage.setItem('result','newer tab');
+    if(!same)a.get().scoreForRanking++;
+    const before=seen.length;
+    release(reply);await sent;
+    assert.deepEqual(seen.slice(before),same?['conflict']:[]);
+    assert.equal(a.scoreQueue.savedStatus(named().play,1000),null);
+    assert.equal(storage.getItem('result'),'newer tab');
+    assert.equal(storage.getItem(key),corrupt);
+  }
+});
+test('a live ACK with failed tombstone persistence does not claim a durable save',async()=>{
+  const storage=memory(),write=storage.setItem;
+  storage.setItem=(k,v)=>{if(JSON.parse(v).state==='submitted')throw Error('full');write(k,v)};
+  const a=resultTab(storage,async()=>ack);
+  await a.finish(named());
+  assert.equal(a.get().submissionState,'submitted');
+  assert.equal(a.get().storageFailed,true);
+  assert.equal(JSON.parse(storage.getItem(a.scoreQueue.prefix+id)).state,'sending');
+  assert.equal(a.scoreQueue.list().length,0);
+  assert.equal(JSON.parse(storage.getItem('result')).submissionState,'pending');
+});
